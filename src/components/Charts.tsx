@@ -1,7 +1,6 @@
 import React from 'react';
-import { OptionSummary } from '../../server/export.js';
 
-const PALETTE = [
+export const CHART_PALETTE = [
   '#3366cc',
   '#dc3912',
   '#ff9900',
@@ -14,6 +13,12 @@ const PALETTE = [
   '#316395',
   '#673ab7',
 ];
+
+export interface ChartItem {
+  label: string;
+  count: number;
+  percentage: number;
+}
 
 function polarToCartesian(cx: number, cy: number, r: number, angleDeg: number) {
   const rad = ((angleDeg - 90) * Math.PI) / 180;
@@ -31,54 +36,93 @@ function describeArcSlice(cx: number, cy: number, r: number, startAngle: number,
 }
 
 export const PieSummaryChart: React.FC<{
-  options: OptionSummary[];
-  total: number;
-}> = ({ options, total }) => {
-  const nonZero = options
-    .map((o, idx) => ({ ...o, color: PALETTE[idx % PALETTE.length] }))
-    .filter((o) => o.count > 0);
+  items: ChartItem[];
+  totalRespondents: number;
+  centerLabel?: string;
+}> = ({ items, totalRespondents, centerLabel = 'responses' }) => {
+  const nonZero = items
+    .map((item, idx) => ({ ...item, color: CHART_PALETTE[idx % CHART_PALETTE.length] }))
+    .filter((item) => item.count > 0);
 
+  // Use sum of counts for slice angles so multi-select charts always form a valid 360° pie
+  const sliceDenominator = nonZero.reduce((sum, item) => sum + item.count, 0);
   let currentAngle = 0;
 
   return (
     <div className="adm-pie-layout">
-      <svg width="180" height="180" viewBox="0 0 180 180" role="img" aria-label="Distribution pie chart">
-        {total === 0 ? (
-          <circle cx="90" cy="90" r="80" fill="#f1f3f4" />
+      <svg width="200" height="200" viewBox="0 0 200 200" role="img" aria-label="Distribution doughnut chart">
+        {sliceDenominator === 0 ? (
+          <circle cx="100" cy="100" r="90" fill="#f1f3f4" />
         ) : nonZero.length === 1 ? (
-          <circle cx="90" cy="90" r="80" fill={nonZero[0].color} />
+          <>
+            <circle cx="100" cy="100" r="90" fill={nonZero[0].color} />
+            <text
+              x="100"
+              y="48"
+              textAnchor="middle"
+              dominantBaseline="middle"
+              fontSize="12"
+              fontWeight="700"
+              fill="#ffffff"
+            >
+              {`${nonZero[0].percentage}%`}
+            </text>
+          </>
         ) : (
           nonZero.map((slice) => {
-            const angle = (slice.count / total) * 360;
-            const path = describeArcSlice(90, 90, 80, currentAngle, currentAngle + angle);
-            currentAngle += angle;
+            const angle = (slice.count / sliceDenominator) * 360;
+            const startAngle = currentAngle;
+            const endAngle = currentAngle + angle;
+            const midAngle = startAngle + angle / 2;
+            currentAngle = endAngle;
+
+            const path = describeArcSlice(100, 100, 90, startAngle, endAngle);
+            const labelPos = polarToCartesian(100, 100, 62, midAngle);
+            const showLabel = angle >= 22;
+
             return (
-              <path key={slice.option} d={path} fill={slice.color} stroke="#ffffff" strokeWidth="1.5">
-                <title>{`${slice.option}: ${slice.count} (${slice.percentage}%)`}</title>
-              </path>
+              <g key={slice.label}>
+                <path d={path} fill={slice.color} stroke="#ffffff" strokeWidth="1.5">
+                  <title>{`${slice.label}: ${slice.count} (${slice.percentage}%)`}</title>
+                </path>
+                {showLabel && (
+                  <text
+                    x={labelPos.x}
+                    y={labelPos.y}
+                    textAnchor="middle"
+                    dominantBaseline="middle"
+                    fontSize="11"
+                    fontWeight="700"
+                    fill="#ffffff"
+                    style={{ pointerEvents: 'none', textShadow: '0 1px 2px rgba(0,0,0,0.45)' }}
+                  >
+                    {`${slice.percentage}%`}
+                  </text>
+                )}
+              </g>
             );
           })
         )}
-        <circle cx="90" cy="90" r="36" fill="#ffffff" />
-        <text x="90" y="88" textAnchor="middle" fontSize="18" fontWeight="500" fill="#202124">
-          {total}
+        <circle cx="100" cy="100" r="36" fill="#ffffff" />
+        <text x="100" y="96" textAnchor="middle" fontSize="18" fontWeight="500" fill="#202124">
+          {totalRespondents}
         </text>
-        <text x="90" y="105" textAnchor="middle" fontSize="11" fill="#5f6368">
-          responses
+        <text x="100" y="114" textAnchor="middle" fontSize="11" fill="#5f6368">
+          {centerLabel}
         </text>
       </svg>
 
       <div className="adm-legend">
-        {options.map((opt, idx) => {
-          const color = PALETTE[idx % PALETTE.length];
+        {items.map((item, idx) => {
+          const color = CHART_PALETTE[idx % CHART_PALETTE.length];
           return (
-            <div key={opt.option} className="adm-legend-item">
+            <div key={item.label} className="adm-legend-item">
               <div className="adm-legend-left">
                 <span className="adm-legend-dot" style={{ backgroundColor: color }} />
-                <span className="adm-legend-label">{opt.option}</span>
+                <span className="adm-legend-label">{item.label}</span>
               </div>
               <span className="adm-legend-val">
-                {opt.count} ({opt.percentage}%)
+                {item.count} ({item.percentage}%)
               </span>
             </div>
           );
@@ -89,30 +133,32 @@ export const PieSummaryChart: React.FC<{
 };
 
 export const BarSummaryChart: React.FC<{
-  items: { label: string; count: number; percentage: number }[];
-  color?: string;
-}> = ({ items, color = '#673ab7' }) => {
+  items: ChartItem[];
+}> = ({ items }) => {
   return (
     <div className="adm-bar-list">
-      {items.map((item) => (
-        <div key={item.label} className="adm-bar-row">
-          <div className="adm-bar-header">
-            <span>{item.label}</span>
-            <span className="adm-legend-val">
-              {item.count} ({item.percentage}%)
-            </span>
+      {items.map((item, idx) => {
+        const color = CHART_PALETTE[idx % CHART_PALETTE.length];
+        return (
+          <div key={item.label} className="adm-bar-row">
+            <div className="adm-bar-header">
+              <span>{item.label}</span>
+              <span className="adm-legend-val">
+                {item.count} ({item.percentage}%)
+              </span>
+            </div>
+            <div className="adm-bar-track">
+              <div
+                className="adm-bar-fill"
+                style={{
+                  width: `${Math.min(100, item.percentage)}%`,
+                  backgroundColor: color,
+                }}
+              />
+            </div>
           </div>
-          <div className="adm-bar-track">
-            <div
-              className="adm-bar-fill"
-              style={{
-                width: `${Math.min(100, item.percentage)}%`,
-                backgroundColor: color,
-              }}
-            />
-          </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 };

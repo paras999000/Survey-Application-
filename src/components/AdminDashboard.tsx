@@ -1,14 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowDownUp,
   ChevronLeft,
   ChevronRight,
   Download,
   FileSpreadsheet,
   LogOut,
   MapPin,
+  RefreshCw,
   Search,
 } from 'lucide-react';
-import { SURVEY_QUESTIONS, SURVEY_TITLE, SurveyResponseRecord } from '../../shared/survey.ts';
+import { QuestionId, SURVEY_QUESTIONS, SURVEY_TITLE, SurveyResponseRecord } from '../../shared/survey.ts';
 import { SurveySummary } from '../../server/export.js';
 import { BarSummaryChart, PieSummaryChart } from './Charts.tsx';
 
@@ -29,7 +31,10 @@ interface AdminDataResponse {
   responses: SurveyResponseRecord[];
 }
 
-type AdminTab = 'summary' | 'table' | 'individual';
+type AdminTab = 'overview' | 'question-summary' | 'location-analytics' | 'table' | 'individual';
+type ChartMode = 'pie' | 'bar';
+
+const DEFAULT_BAR_QUESTIONS = new Set<QuestionId>(['q2', 'q3', 'q4']);
 
 const ERROR_MESSAGES: Record<string, string> = {
   unauthorized_account:
@@ -42,7 +47,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   access_denied: 'Google sign-in was cancelled.',
 };
 
-function formatDateTime(iso: string): string {
+function formatDateTime(iso: string | null): string {
+  if (!iso) return '—';
   try {
     return new Date(iso).toLocaleString();
   } catch {
@@ -65,11 +71,13 @@ export const AdminDashboard: React.FC = () => {
   const [dataLoading, setDataLoading] = useState(false);
   const [dataError, setDataError] = useState('');
 
-  const [activeTab, setActiveTab] = useState<AdminTab>('summary');
+  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [search, setSearch] = useState('');
   const [cityFilter, setCityFilter] = useState('');
   const [sourceFilter, setSourceFilter] = useState('');
   const [individualIdx, setIndividualIdx] = useState(0);
+  const [citySortOrder, setCitySortOrder] = useState<'desc' | 'asc'>('desc');
+  const [chartModes, setChartModes] = useState<Partial<Record<QuestionId, ChartMode>>>({});
 
   const urlError = useMemo(() => {
     const params = new URLSearchParams(window.location.search);
@@ -79,7 +87,7 @@ export const AdminDashboard: React.FC = () => {
   const checkAuth = useCallback(async () => {
     setAuthLoading(true);
     try {
-      const res = await fetch('/api/auth/me');
+      const res = await fetch('/api/auth/me', { cache: 'no-store' });
       if (res.ok) {
         const json = (await res.json()) as AuthMeResponse;
         setAuth(json);
@@ -93,41 +101,63 @@ export const AdminDashboard: React.FC = () => {
     }
   }, []);
 
-  const fetchResponses = useCallback(async () => {
-    setDataLoading(true);
-    setDataError('');
-    try {
-      const params = new URLSearchParams();
-      if (search.trim()) params.set('search', search.trim());
-      if (cityFilter) params.set('city', cityFilter);
-      if (sourceFilter) params.set('source', sourceFilter);
+  const fetchResponses = useCallback(
+    async (silent = false) => {
+      if (!silent) setDataLoading(true);
+      setDataError('');
+      try {
+        const params = new URLSearchParams();
+        if (search.trim()) params.set('search', search.trim());
+        if (cityFilter) params.set('city', cityFilter);
+        if (sourceFilter) params.set('source', sourceFilter);
 
-      const res = await fetch(`/api/admin/responses?${params.toString()}`);
-      if (res.status === 401 || res.status === 403) {
-        setAuth((prev) => (prev ? { ...prev, authenticated: false } : { authenticated: false, oauthConfigured: true }));
-        return;
+        const res = await fetch(`/api/admin/responses?${params.toString()}`, {
+          cache: 'no-store',
+        });
+        if (res.status === 401 || res.status === 403) {
+          setAuth((prev) =>
+            prev
+              ? { ...prev, authenticated: false }
+              : { authenticated: false, oauthConfigured: true }
+          );
+          return;
+        }
+        if (!res.ok) {
+          throw new Error('Failed to load responses');
+        }
+        const json = (await res.json()) as AdminDataResponse;
+        setData(json);
+        setIndividualIdx((prevIdx) =>
+          json.responses.length === 0 ? 0 : Math.min(prevIdx, json.responses.length - 1)
+        );
+      } catch {
+        setDataError('Could not load survey responses. Please refresh and try again.');
+      } finally {
+        if (!silent) setDataLoading(false);
       }
-      if (!res.ok) {
-        throw new Error('Failed to load responses');
-      }
-      const json = (await res.json()) as AdminDataResponse;
-      setData(json);
-      setIndividualIdx(0);
-    } catch {
-      setDataError('Could not load survey responses. Please refresh and try again.');
-    } finally {
-      setDataLoading(false);
-    }
-  }, [search, cityFilter, sourceFilter]);
+    },
+    [search, cityFilter, sourceFilter]
+  );
 
   useEffect(() => {
     void checkAuth();
   }, [checkAuth]);
 
   useEffect(() => {
-    if (auth?.authenticated) {
-      void fetchResponses();
-    }
+    if (!auth?.authenticated) return;
+    void fetchResponses(false);
+
+    // Automatically keep charts & counts synced when new responses arrive
+    const intervalId = window.setInterval(() => {
+      void fetchResponses(true);
+    }, 15000);
+    const onFocus = () => void fetchResponses(true);
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [auth?.authenticated, fetchResponses]);
 
   const handleLogout = async () => {
@@ -136,14 +166,31 @@ export const AdminDashboard: React.FC = () => {
     setAuth((prev) => (prev ? { ...prev, authenticated: false } : null));
   };
 
-  const buildExportUrl = (format: 'csv' | 'excel') => {
+  const buildExportUrl = (
+    endpoint:
+      | 'csv'
+      | 'excel'
+      | 'question-summary/csv'
+      | 'question-summary/excel'
+      | 'city-summary/csv'
+      | 'city-summary/excel'
+  ) => {
     const params = new URLSearchParams();
     if (search.trim()) params.set('search', search.trim());
     if (cityFilter) params.set('city', cityFilter);
     if (sourceFilter) params.set('source', sourceFilter);
     const qs = params.toString();
-    return `/api/admin/export/${format}${qs ? `?${qs}` : ''}`;
+    return `/api/admin/export/${endpoint}${qs ? `?${qs}` : ''}`;
   };
+
+  const sortedCities = useMemo(() => {
+    const list = [...(data?.summary.citySummary || [])];
+    list.sort((a, b) => {
+      const diff = citySortOrder === 'desc' ? b.count - a.count : a.count - b.count;
+      return diff !== 0 ? diff : a.label.localeCompare(b.label);
+    });
+    return list;
+  }, [data?.summary.citySummary, citySortOrder]);
 
   if (authLoading) {
     return (
@@ -258,6 +305,7 @@ export const AdminDashboard: React.FC = () => {
   const currentResponse = responses[individualIdx] || null;
   const totalAll = data?.totalAllResponses ?? 0;
   const totalFiltered = data?.totalFilteredResponses ?? 0;
+  const overview = data?.summary.overview;
 
   return (
     <div className="adm-page" data-testid="admin-dashboard">
@@ -268,15 +316,13 @@ export const AdminDashboard: React.FC = () => {
           </div>
           <div>
             <h1>{SURVEY_TITLE}</h1>
-            <div className="adm-brand-sub">Admin Response Dashboard</div>
+            <div className="adm-brand-sub">Admin Response &amp; Analytics Dashboard</div>
           </div>
         </div>
 
         <div className="adm-user-bar">
           <div className="adm-user-pill">
-            {auth.picture && (
-              <img className="adm-user-avatar" src={auth.picture} alt="" />
-            )}
+            {auth.picture && <img className="adm-user-avatar" src={auth.picture} alt="" />}
             <span>{auth.email}</span>
           </div>
           <a href="/" className="adm-btn-outline" style={{ textDecoration: 'none' }}>
@@ -305,6 +351,15 @@ export const AdminDashboard: React.FC = () => {
             </div>
 
             <div className="adm-export-group">
+              <button
+                type="button"
+                className="adm-btn-outline"
+                onClick={() => void fetchResponses(false)}
+                title="Refresh responses"
+              >
+                <RefreshCw size={15} />
+                <span>Refresh</span>
+              </button>
               <a
                 href={buildExportUrl('csv')}
                 className="adm-btn-outline"
@@ -312,7 +367,7 @@ export const AdminDashboard: React.FC = () => {
                 data-testid="export-csv-btn"
               >
                 <Download size={15} />
-                <span>Export CSV</span>
+                <span>Export Responses (CSV)</span>
               </a>
               <a
                 href={buildExportUrl('excel')}
@@ -321,7 +376,7 @@ export const AdminDashboard: React.FC = () => {
                 data-testid="export-excel-btn"
               >
                 <FileSpreadsheet size={15} />
-                <span>Export Excel (.xlsx)</span>
+                <span>Export Responses (Excel)</span>
               </a>
             </div>
           </div>
@@ -330,11 +385,29 @@ export const AdminDashboard: React.FC = () => {
             <button
               type="button"
               role="tab"
-              aria-selected={activeTab === 'summary'}
-              className={`adm-tab ${activeTab === 'summary' ? 'active' : ''}`}
-              onClick={() => setActiveTab('summary')}
+              aria-selected={activeTab === 'overview'}
+              className={`adm-tab ${activeTab === 'overview' ? 'active' : ''}`}
+              onClick={() => setActiveTab('overview')}
             >
-              Summary
+              Overview
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'question-summary'}
+              className={`adm-tab ${activeTab === 'question-summary' ? 'active' : ''}`}
+              onClick={() => setActiveTab('question-summary')}
+            >
+              Question Summary
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'location-analytics'}
+              className={`adm-tab ${activeTab === 'location-analytics' ? 'active' : ''}`}
+              onClick={() => setActiveTab('location-analytics')}
+            >
+              Location Analytics
             </button>
             <button
               type="button"
@@ -424,53 +497,294 @@ export const AdminDashboard: React.FC = () => {
         {dataLoading && !data ? (
           <div className="adm-empty">Loading survey responses...</div>
         ) : totalFiltered === 0 ? (
-          <div className="adm-empty">
+          <div className="adm-empty" data-testid="empty-responses-state">
             {totalAll === 0
-              ? 'No survey responses have been submitted yet.'
+              ? 'No responses yet. Valid submissions will automatically appear here.'
               : 'No responses match the selected search or filters.'}
           </div>
-        ) : activeTab === 'summary' && data ? (
-          <div>
-            {/* City Distribution Card */}
+        ) : activeTab === 'overview' && data && overview ? (
+          <div data-testid="tab-overview">
+            <div className="adm-kpi-grid">
+              <div className="adm-kpi-card">
+                <div className="adm-kpi-label">Total Valid Responses</div>
+                <div className="adm-kpi-value">{overview.totalResponses}</div>
+                <div className="adm-kpi-sub">All mandatory questions completed</div>
+              </div>
+
+              <div className="adm-kpi-card">
+                <div className="adm-kpi-label">Unique Cities</div>
+                <div className="adm-kpi-value">{overview.uniqueCities}</div>
+                <div className="adm-kpi-sub">Distinct respondent cities recorded</div>
+              </div>
+
+              <div className="adm-kpi-card">
+                <div className="adm-kpi-label">Latest Submission</div>
+                <div className="adm-kpi-value-sm">{formatDateTime(overview.latestSubmissionAt)}</div>
+                <div className="adm-kpi-sub">Most recent recorded response</div>
+              </div>
+
+              <div className="adm-kpi-card">
+                <div className="adm-kpi-label">Most Selected Requirement (Q1)</div>
+                <div className="adm-kpi-value-sm">
+                  {overview.topRequirement ? overview.topRequirement.label : '—'}
+                </div>
+                {overview.topRequirement && (
+                  <div className="adm-kpi-sub">
+                    {overview.topRequirement.count} responses ({overview.topRequirement.percentage}%)
+                  </div>
+                )}
+              </div>
+
+              <div className="adm-kpi-card">
+                <div className="adm-kpi-label">Most Preferred Fan Design (Q3)</div>
+                <div className="adm-kpi-value-sm">
+                  {overview.topDesign ? overview.topDesign.label : '—'}
+                </div>
+                {overview.topDesign && (
+                  <div className="adm-kpi-sub">
+                    {overview.topDesign.count} responses ({overview.topDesign.percentage}%)
+                  </div>
+                )}
+              </div>
+
+              <div className="adm-kpi-card">
+                <div className="adm-kpi-label">Most Preferred Budget (Q11)</div>
+                <div className="adm-kpi-value-sm">
+                  {overview.topBudget ? overview.topBudget.label : '—'}
+                </div>
+                {overview.topBudget && (
+                  <div className="adm-kpi-sub">
+                    {overview.topBudget.count} responses ({overview.topBudget.percentage}%)
+                  </div>
+                )}
+              </div>
+            </div>
+
             <div className="adm-chart-card">
-              <h3 className="adm-chart-title">Respondent Cities</h3>
+              <h3 className="adm-chart-title">Top Cities Snapshot</h3>
               <p className="adm-chart-sub">
-                {data.summary.totalResponses} responses · City-level location only
+                Live breakdown of collected responses by city ({overview.totalResponses} total)
               </p>
               <BarSummaryChart
+                items={data.summary.citySummary.slice(0, 8).map((c) => ({
+                  label: c.label,
+                  count: c.count,
+                  percentage: c.percentage,
+                }))}
+              />
+            </div>
+          </div>
+        ) : activeTab === 'question-summary' && data ? (
+          <div data-testid="tab-question-summary">
+            <div className="adm-section-toolbar">
+              <div>
+                <h3 className="adm-section-heading">Question-wise Response Summary</h3>
+                <p className="adm-section-sub">
+                  Charts update automatically from database records ({data.summary.totalResponses} responses)
+                </p>
+              </div>
+              <div className="adm-export-group">
+                <a
+                  href={buildExportUrl('question-summary/csv')}
+                  className="adm-btn-outline"
+                  style={{ textDecoration: 'none' }}
+                  data-testid="export-qsummary-csv-btn"
+                >
+                  <Download size={15} />
+                  <span>Question Summary (CSV)</span>
+                </a>
+                <a
+                  href={buildExportUrl('question-summary/excel')}
+                  className="adm-btn-outline"
+                  style={{ textDecoration: 'none' }}
+                  data-testid="export-qsummary-excel-btn"
+                >
+                  <FileSpreadsheet size={15} />
+                  <span>Question Summary (Excel)</span>
+                </a>
+              </div>
+            </div>
+
+            {data.summary.questionSummaries.map((q) => {
+              const defaultMode: ChartMode = DEFAULT_BAR_QUESTIONS.has(q.id) ? 'bar' : 'pie';
+              const mode = chartModes[q.id] || defaultMode;
+              const chartItems = q.options.map((o) => ({
+                label: o.option,
+                count: o.count,
+                percentage: o.percentage,
+              }));
+
+              return (
+                <div key={q.id} className="adm-chart-card" data-testid={`summary-card-${q.id}`}>
+                  <div className="adm-chart-header">
+                    <div>
+                      <h3 className="adm-chart-title">
+                        Q{q.number}. {q.title}
+                      </h3>
+                      <p className="adm-chart-sub" style={{ marginBottom: 0 }}>
+                        {q.totalRespondents} {q.totalRespondents === 1 ? 'response' : 'responses'} ·{' '}
+                        {q.totalSelections} total selections
+                      </p>
+                    </div>
+                    <div className="adm-chart-toggle" role="group" aria-label={`Chart style for Q${q.number}`}>
+                      <button
+                        type="button"
+                        className={mode === 'pie' ? 'active' : ''}
+                        onClick={() => setChartModes((prev) => ({ ...prev, [q.id]: 'pie' }))}
+                      >
+                        Pie
+                      </button>
+                      <button
+                        type="button"
+                        className={mode === 'bar' ? 'active' : ''}
+                        onClick={() => setChartModes((prev) => ({ ...prev, [q.id]: 'bar' }))}
+                      >
+                        Bar
+                      </button>
+                    </div>
+                  </div>
+
+                  {mode === 'pie' ? (
+                    <PieSummaryChart items={chartItems} totalRespondents={q.totalRespondents} />
+                  ) : (
+                    <BarSummaryChart items={chartItems} />
+                  )}
+
+                  {q.type === 'checkbox' && (
+                    <p className="adm-multiselect-note">
+                      Multiple selections allowed — each selected option is counted separately, so percentages may add up to more than 100%.
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : activeTab === 'location-analytics' && data ? (
+          <div data-testid="tab-location-analytics">
+            <div className="adm-section-toolbar">
+              <div>
+                <h3 className="adm-section-heading">Location Analytics</h3>
+                <p className="adm-section-sub">
+                  City-wise and state-wise breakdown from collected submissions
+                </p>
+              </div>
+              <div className="adm-export-group">
+                <a
+                  href={buildExportUrl('city-summary/csv')}
+                  className="adm-btn-outline"
+                  style={{ textDecoration: 'none' }}
+                  data-testid="export-csummary-csv-btn"
+                >
+                  <Download size={15} />
+                  <span>City Summary (CSV)</span>
+                </a>
+                <a
+                  href={buildExportUrl('city-summary/excel')}
+                  className="adm-btn-outline"
+                  style={{ textDecoration: 'none' }}
+                  data-testid="export-csummary-excel-btn"
+                >
+                  <FileSpreadsheet size={15} />
+                  <span>City Summary (Excel)</span>
+                </a>
+              </div>
+            </div>
+
+            <div className="adm-chart-card">
+              <h3 className="adm-chart-title">Responses by City (Pie Chart)</h3>
+              <p className="adm-chart-sub">
+                {data.summary.totalResponses} total responses across {data.summary.overview.uniqueCities} unique cities
+              </p>
+              <PieSummaryChart
                 items={data.summary.citySummary.map((c) => ({
                   label: c.label,
                   count: c.count,
                   percentage: c.percentage,
                 }))}
-                color="#1a73e8"
+                totalRespondents={data.summary.totalResponses}
               />
             </div>
 
-            {/* Question-wise Summaries */}
-            {data.summary.questionSummaries.map((q) => (
-              <div key={q.id} className="adm-chart-card">
-                <h3 className="adm-chart-title">
-                  Q{q.number}. {q.title}
-                </h3>
-                <p className="adm-chart-sub">
-                  {q.totalRespondents} {q.totalRespondents === 1 ? 'response' : 'responses'}
-                  {q.type === 'checkbox' ? ` · ${q.totalSelections} total selections` : ''}
-                </p>
-
-                {q.type === 'radio' ? (
-                  <PieSummaryChart options={q.options} total={q.totalRespondents} />
-                ) : (
-                  <BarSummaryChart
-                    items={q.options.map((o) => ({
-                      label: o.option,
-                      count: o.count,
-                      percentage: o.percentage,
-                    }))}
-                  />
-                )}
+            <div className="adm-two-col">
+              <div className="adm-chart-card">
+                <h3 className="adm-chart-title">Responses by City (Bar Chart)</h3>
+                <p className="adm-chart-sub">Number and share of submissions per city</p>
+                <BarSummaryChart
+                  items={data.summary.citySummary.map((c) => ({
+                    label: c.label,
+                    count: c.count,
+                    percentage: c.percentage,
+                  }))}
+                />
               </div>
-            ))}
+
+              <div className="adm-chart-card">
+                <h3 className="adm-chart-title">State-wise Summary</h3>
+                <p className="adm-chart-sub">Responses grouped by state / region</p>
+                <BarSummaryChart
+                  items={data.summary.stateSummary.map((s) => ({
+                    label: s.country && s.state !== 'Not detected' ? `${s.state}, ${s.country}` : s.state,
+                    count: s.count,
+                    percentage: s.percentage,
+                  }))}
+                />
+              </div>
+            </div>
+
+            <div className="adm-table-card">
+              <div
+                style={{
+                  padding: '14px 18px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                  borderBottom: '1px solid var(--gf-border)',
+                }}
+              >
+                <div>
+                  <h3 className="adm-section-heading">City Response Table</h3>
+                  <p className="adm-section-sub">
+                    Sorted by {citySortOrder === 'desc' ? 'highest' : 'lowest'} response count
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="adm-btn-outline"
+                  onClick={() => setCitySortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
+                  data-testid="sort-city-table-btn"
+                >
+                  <ArrowDownUp size={15} />
+                  <span>
+                    Sort: {citySortOrder === 'desc' ? 'Highest to Lowest' : 'Lowest to Highest'}
+                  </span>
+                </button>
+              </div>
+              <div className="adm-table-scroll">
+                <table className="adm-table" data-testid="city-summary-table">
+                  <thead>
+                    <tr>
+                      <th>City</th>
+                      <th>State</th>
+                      <th>Country</th>
+                      <th>Response Count</th>
+                      <th>Percentage</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sortedCities.map((c) => (
+                      <tr key={c.label}>
+                        <td>{c.city || 'Not detected'}</td>
+                        <td>{c.state || '—'}</td>
+                        <td>{c.country || '—'}</td>
+                        <td>{c.count}</td>
+                        <td>{c.percentage}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
         ) : activeTab === 'table' ? (
           <div className="adm-table-card">
@@ -509,11 +823,7 @@ export const AdminDashboard: React.FC = () => {
                       </td>
                       {SURVEY_QUESTIONS.map((q) => {
                         const ans = r[q.id];
-                        return (
-                          <td key={q.id}>
-                            {Array.isArray(ans) ? ans.join(', ') : ans}
-                          </td>
-                        );
+                        return <td key={q.id}>{Array.isArray(ans) ? ans.join(', ') : ans}</td>;
                       })}
                       <td>
                         <button

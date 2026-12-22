@@ -26,17 +26,53 @@ export interface CitySummaryItem {
   percentage: number;
 }
 
+export interface StateSummaryItem {
+  state: string;
+  country: string;
+  count: number;
+  percentage: number;
+}
+
 export interface SourceSummaryItem {
   source: string;
   count: number;
   percentage: number;
 }
 
+export interface TopSelectionMetric {
+  label: string;
+  count: number;
+  percentage: number;
+}
+
+export interface OverviewMetrics {
+  totalResponses: number;
+  uniqueCities: number;
+  latestSubmissionAt: string | null;
+  topRequirement: TopSelectionMetric | null;
+  topDesign: TopSelectionMetric | null;
+  topBudget: TopSelectionMetric | null;
+}
+
 export interface SurveySummary {
   totalResponses: number;
+  overview: OverviewMetrics;
   questionSummaries: QuestionSummary[];
   citySummary: CitySummaryItem[];
+  stateSummary: StateSummaryItem[];
   sourceSummary: SourceSummaryItem[];
+}
+
+function getTopOption(summary: QuestionSummary | undefined): TopSelectionMetric | null {
+  if (!summary || summary.totalRespondents === 0) return null;
+  const maxCount = Math.max(...summary.options.map((o) => o.count));
+  if (maxCount <= 0) return null;
+  const winners = summary.options.filter((o) => o.count === maxCount);
+  return {
+    label: winners.map((w) => w.option).join(' / '),
+    count: maxCount,
+    percentage: winners[0].percentage,
+  };
 }
 
 export function buildSurveySummary(responses: SurveyResponseRecord[]): SurveySummary {
@@ -82,12 +118,23 @@ export function buildSurveySummary(responses: SurveyResponseRecord[]): SurveySum
   });
 
   const cityMap = new Map<string, { city: string; state: string; country: string; count: number }>();
+  const stateMap = new Map<string, { state: string; country: string; count: number }>();
   const sourceMap = new Map<string, number>();
+  const uniqueCityNames = new Set<string>();
+  let latestSubmissionAt: string | null = null;
 
   for (const r of responses) {
+    if (!latestSubmissionAt || r.submittedAt > latestSubmissionAt) {
+      latestSubmissionAt = r.submittedAt;
+    }
+
     const city = r.city || '';
     const state = r.state || '';
     const country = r.country || '';
+    if (city.trim()) {
+      uniqueCityNames.add(city.trim().toLowerCase());
+    }
+
     const parts = [city, state, country].filter(Boolean);
     const label = parts.length > 0 ? parts.join(', ') : 'Not detected';
 
@@ -96,6 +143,15 @@ export function buildSurveySummary(responses: SurveyResponseRecord[]): SurveySum
       existing.count += 1;
     } else {
       cityMap.set(label, { city, state, country, count: 1 });
+    }
+
+    const stateName = state.trim() || 'Not detected';
+    const stateKey = `${stateName}||${country.trim()}`;
+    const existingState = stateMap.get(stateKey);
+    if (existingState) {
+      existingState.count += 1;
+    } else {
+      stateMap.set(stateKey, { state: stateName, country: country.trim(), count: 1 });
     }
 
     const src = r.locationSource || 'Unavailable';
@@ -113,6 +169,15 @@ export function buildSurveySummary(responses: SurveyResponseRecord[]): SurveySum
     }))
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
 
+  const stateSummary: StateSummaryItem[] = Array.from(stateMap.values())
+    .map((info) => ({
+      state: info.state,
+      country: info.country,
+      count: info.count,
+      percentage: total > 0 ? Number(((info.count / total) * 100).toFixed(1)) : 0,
+    }))
+    .sort((a, b) => b.count - a.count || a.state.localeCompare(b.state));
+
   const sourceSummary: SourceSummaryItem[] = Array.from(sourceMap.entries())
     .map(([source, count]) => ({
       source,
@@ -121,10 +186,21 @@ export function buildSurveySummary(responses: SurveyResponseRecord[]): SurveySum
     }))
     .sort((a, b) => b.count - a.count);
 
+  const overview: OverviewMetrics = {
+    totalResponses: total,
+    uniqueCities: uniqueCityNames.size,
+    latestSubmissionAt,
+    topRequirement: getTopOption(questionSummaries.find((q) => q.id === 'q1')),
+    topDesign: getTopOption(questionSummaries.find((q) => q.id === 'q3')),
+    topBudget: getTopOption(questionSummaries.find((q) => q.id === 'q11')),
+  };
+
   return {
     totalResponses: total,
+    overview,
     questionSummaries,
     citySummary,
+    stateSummary,
     sourceSummary,
   };
 }
@@ -135,6 +211,11 @@ function escapeCsvCell(value: string): string {
     return `"${safeValue.replace(/"/g, '""')}"`;
   }
   return safeValue;
+}
+
+function buildCsvFromRows(headers: string[], rows: (string | number)[][]): string {
+  const lines = [headers, ...rows].map((row) => row.map((cell) => escapeCsvCell(String(cell))).join(','));
+  return '\uFEFF' + lines.join('\r\n');
 }
 
 export function responsesToCsv(responses: SurveyResponseRecord[]): string {
@@ -170,8 +251,52 @@ export function responsesToCsv(responses: SurveyResponseRecord[]): string {
     formatAns(r.q11),
   ]);
 
-  const lines = [headers, ...rows].map((row) => row.map((cell) => escapeCsvCell(String(cell))).join(','));
-  return '\uFEFF' + lines.join('\r\n');
+  return buildCsvFromRows(headers, rows);
+}
+
+export function questionSummaryToCsv(responses: SurveyResponseRecord[]): string {
+  const summary = buildSurveySummary(responses);
+  const headers = [
+    'Question #',
+    'Question',
+    'Option',
+    'Response Count',
+    'Percentage of Respondents (%)',
+    'Total Respondents',
+  ];
+
+  const rows: (string | number)[][] = [];
+  for (const q of summary.questionSummaries) {
+    for (const opt of q.options) {
+      rows.push([`Q${q.number}`, q.title, opt.option, opt.count, opt.percentage, q.totalRespondents]);
+    }
+  }
+
+  return buildCsvFromRows(headers, rows);
+}
+
+export function citySummaryToCsv(responses: SurveyResponseRecord[]): string {
+  const summary = buildSurveySummary(responses);
+  const headers = ['City', 'State', 'Country', 'Response Count', 'Percentage (%)'];
+  const rows = summary.citySummary.map((c) => [
+    c.city || 'Not detected',
+    c.state || '',
+    c.country || '',
+    c.count,
+    c.percentage,
+  ]);
+  return buildCsvFromRows(headers, rows);
+}
+
+function styleHeaderRow(row: ExcelJS.Row) {
+  row.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+  row.fill = {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb: 'FF673AB7' },
+  };
+  row.alignment = { vertical: 'middle', wrapText: true };
+  row.height = 28;
 }
 
 export async function responsesToExcelBuffer(responses: SurveyResponseRecord[]): Promise<Buffer> {
@@ -183,7 +308,7 @@ export async function responsesToExcelBuffer(responses: SurveyResponseRecord[]):
     views: [{ state: 'frozen', ySplit: 1 }],
   });
 
-  const columns = [
+  sheet.columns = [
     { header: 'Response ID', key: 'id', width: 38 },
     { header: 'Submitted At (UTC)', key: 'submittedAt', width: 24 },
     { header: 'City', key: 'city', width: 18 },
@@ -197,17 +322,7 @@ export async function responsesToExcelBuffer(responses: SurveyResponseRecord[]):
     })),
   ];
 
-  sheet.columns = columns;
-
-  const headerRow = sheet.getRow(1);
-  headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
-  headerRow.fill = {
-    type: 'pattern',
-    pattern: 'solid',
-    fgColor: { argb: 'FF673AB7' },
-  };
-  headerRow.alignment = { vertical: 'middle', wrapText: true };
-  headerRow.height = 30;
+  styleHeaderRow(sheet.getRow(1));
 
   const formatExcelAns = (ans: string[] | string) => (Array.isArray(ans) ? ans.join('; ') : ans);
 
@@ -234,15 +349,10 @@ export async function responsesToExcelBuffer(responses: SurveyResponseRecord[]):
     row.alignment = { vertical: 'top', wrapText: true };
   }
 
-  // Summary worksheet
   const summarySheet = workbook.addWorksheet('Summary');
   const summary = buildSurveySummary(responses);
 
-  summarySheet.columns = [
-    { width: 48 },
-    { width: 16 },
-    { width: 16 },
-  ];
+  summarySheet.columns = [{ width: 48 }, { width: 16 }, { width: 16 }];
 
   const titleRow = summarySheet.addRow(['Ceiling Fan Customer Requirements Survey - Summary']);
   titleRow.font = { bold: true, size: 14, color: { argb: 'FF673AB7' } };
@@ -266,4 +376,86 @@ export async function responsesToExcelBuffer(responses: SurveyResponseRecord[]):
 
   const arrayBuffer = await workbook.xlsx.writeBuffer();
   return Buffer.from(arrayBuffer);
+}
+
+export async function questionSummaryToExcelBuffer(responses: SurveyResponseRecord[]): Promise<Buffer> {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet('Question Summary', {
+    views: [{ state: 'frozen', ySplit: 1 }],
+  });
+
+  sheet.columns = [
+    { header: 'Question #', key: 'qnum', width: 12 },
+    { header: 'Question', key: 'question', width: 50 },
+    { header: 'Option', key: 'option', width: 42 },
+    { header: 'Response Count', key: 'count', width: 16 },
+    { header: 'Percentage (%)', key: 'percentage', width: 16 },
+    { header: 'Total Respondents', key: 'total', width: 18 },
+  ];
+  styleHeaderRow(sheet.getRow(1));
+
+  const summary = buildSurveySummary(responses);
+  for (const q of summary.questionSummaries) {
+    for (const opt of q.options) {
+      sheet.addRow({
+        qnum: `Q${q.number}`,
+        question: q.title,
+        option: opt.option,
+        count: opt.count,
+        percentage: opt.percentage,
+        total: q.totalRespondents,
+      });
+    }
+  }
+
+  return Buffer.from(await workbook.xlsx.writeBuffer());
+}
+
+export async function citySummaryToExcelBuffer(responses: SurveyResponseRecord[]): Promise<Buffer> {
+  const workbook = new ExcelJS.Workbook();
+  const citySheet = workbook.addWorksheet('City Summary', {
+    views: [{ state: 'frozen', ySplit: 1 }],
+  });
+
+  citySheet.columns = [
+    { header: 'City', key: 'city', width: 22 },
+    { header: 'State', key: 'state', width: 22 },
+    { header: 'Country', key: 'country', width: 18 },
+    { header: 'Response Count', key: 'count', width: 16 },
+    { header: 'Percentage (%)', key: 'percentage', width: 16 },
+  ];
+  styleHeaderRow(citySheet.getRow(1));
+
+  const summary = buildSurveySummary(responses);
+  for (const c of summary.citySummary) {
+    citySheet.addRow({
+      city: c.city || 'Not detected',
+      state: c.state || '',
+      country: c.country || '',
+      count: c.count,
+      percentage: c.percentage,
+    });
+  }
+
+  const stateSheet = workbook.addWorksheet('State Summary', {
+    views: [{ state: 'frozen', ySplit: 1 }],
+  });
+  stateSheet.columns = [
+    { header: 'State', key: 'state', width: 24 },
+    { header: 'Country', key: 'country', width: 18 },
+    { header: 'Response Count', key: 'count', width: 16 },
+    { header: 'Percentage (%)', key: 'percentage', width: 16 },
+  ];
+  styleHeaderRow(stateSheet.getRow(1));
+
+  for (const s of summary.stateSummary) {
+    stateSheet.addRow({
+      state: s.state,
+      country: s.country,
+      count: s.count,
+      percentage: s.percentage,
+    });
+  }
+
+  return Buffer.from(await workbook.xlsx.writeBuffer());
 }

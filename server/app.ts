@@ -29,7 +29,15 @@ import {
   verifySignedState,
 } from './auth.js';
 import { getDb, getSurveyResponseById, insertSurveyResponse, listSurveyResponses } from './db.js';
-import { buildSurveySummary, responsesToCsv, responsesToExcelBuffer } from './export.js';
+import {
+  buildSurveySummary,
+  citySummaryToCsv,
+  citySummaryToExcelBuffer,
+  questionSummaryToCsv,
+  questionSummaryToExcelBuffer,
+  responsesToCsv,
+  responsesToExcelBuffer,
+} from './export.js';
 import { detectCityFromIp, reverseGeocodeCity } from './location.js';
 
 export interface CreateAppOptions {
@@ -318,6 +326,48 @@ export function createApp(options: CreateAppOptions = {}): Express {
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     );
     res.setHeader('Content-Disposition', `attachment; filename="ceiling-fan-survey-responses-${stamp}.xlsx"`);
+    res.send(buffer);
+  });
+
+  app.get('/api/admin/export/question-summary/csv', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const responses = filterSurveyResponses(listSurveyResponses(getDatabase()), req.query);
+    const csv = questionSummaryToCsv(responses);
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="ceiling-fan-question-summary-${stamp}.csv"`);
+    res.send(csv);
+  });
+
+  app.get('/api/admin/export/question-summary/excel', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const responses = filterSurveyResponses(listSurveyResponses(getDatabase()), req.query);
+    const buffer = await questionSummaryToExcelBuffer(responses);
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="ceiling-fan-question-summary-${stamp}.xlsx"`);
+    res.send(buffer);
+  });
+
+  app.get('/api/admin/export/city-summary/csv', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+    const responses = filterSurveyResponses(listSurveyResponses(getDatabase()), req.query);
+    const csv = citySummaryToCsv(responses);
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="ceiling-fan-city-summary-${stamp}.csv"`);
+    res.send(csv);
+  });
+
+  app.get('/api/admin/export/city-summary/excel', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const responses = filterSurveyResponses(listSurveyResponses(getDatabase()), req.query);
+    const buffer = await citySummaryToExcelBuffer(responses);
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="ceiling-fan-city-summary-${stamp}.xlsx"`);
     res.send(buffer);
   });
 

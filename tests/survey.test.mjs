@@ -82,9 +82,23 @@ test('Survey API serves all 11 questions with exact heading and options', async 
   }
 });
 
-test('Validation rejects missing answers and empty Q4 multi-select', async () => {
-  const { server, baseUrl } = await startTestServer();
+test('Validation rejects empty and partially answered submissions without storing in DB', async () => {
+  const { db, server, baseUrl } = await startTestServer();
   try {
+    // 1. Submit without answering any question
+    const emptyRes = await fetch(`${baseUrl}/api/responses`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        answers: {},
+        location: { city: 'Nagpur', state: 'Maharashtra', country: 'India', source: 'GPS' },
+      }),
+    });
+    assert.equal(emptyRes.status, 400);
+    const emptyBody = await emptyRes.json();
+    assert.equal(Object.keys(emptyBody.fieldErrors).length, 11);
+
+    // 2. Leave one question unanswered + empty Q4
     const incomplete = createValidAnswers();
     incomplete.q4 = [];
     delete incomplete.q9;
@@ -101,6 +115,10 @@ test('Validation rejects missing answers and empty Q4 multi-select', async () =>
     const err = await res.json();
     assert.ok(err.fieldErrors.q4);
     assert.ok(err.fieldErrors.q9);
+
+    // Ensure zero incomplete submissions entered DB
+    const count = db.prepare('SELECT COUNT(*) as c FROM survey_responses').get().c;
+    assert.equal(count, 0);
   } finally {
     server.close();
     closeDb();
@@ -159,6 +177,10 @@ test('Admin endpoints block unauthenticated and non-admin accounts, allow only p
       '/api/admin/responses',
       '/api/admin/export/csv',
       '/api/admin/export/excel',
+      '/api/admin/export/question-summary/csv',
+      '/api/admin/export/question-summary/excel',
+      '/api/admin/export/city-summary/csv',
+      '/api/admin/export/city-summary/excel',
     ]) {
       const res = await fetch(`${baseUrl}${endpoint}`);
       assert.equal(res.status, 401, `${endpoint} should return 401 without session`);
@@ -256,15 +278,42 @@ test('Google OAuth callback enforces parasmakhe666@gmail.com and enables admin d
       const adminCookie = setCookies.find((c) => c.startsWith('admin_session=')).split(';')[0];
       assert.ok(adminCookie);
 
-      // Fetch admin responses + filter by city
+      // Fetch admin responses + overview + state/city summary + filter by city
       const adminRes = await fetch(`${baseUrl}/api/admin/responses`, {
         headers: { Cookie: adminCookie },
       });
       assert.equal(adminRes.status, 200);
       const adminData = await adminRes.json();
       assert.equal(adminData.totalAllResponses, 2);
+      assert.equal(adminData.summary.overview.totalResponses, 2);
+      assert.equal(adminData.summary.overview.uniqueCities, 2);
+      assert.ok(adminData.summary.overview.latestSubmissionAt);
+      assert.equal(adminData.summary.overview.topRequirement.label, 'High airflow');
       assert.equal(adminData.summary.citySummary.length, 2);
+      assert.equal(adminData.summary.stateSummary.length, 1);
+      assert.equal(adminData.summary.stateSummary[0].state, 'Maharashtra');
       assert.equal(adminData.summary.questionSummaries.length, SURVEY_QUESTIONS.length);
+
+      // Submit a 3rd valid response from Bengaluru and confirm live updates
+      const ans3 = createValidAnswers();
+      const res3 = await fetch(`${baseUrl}/api/responses`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          answers: ans3,
+          location: { city: 'Bengaluru', state: 'Karnataka', country: 'India', source: 'GPS' },
+        }),
+      });
+      assert.equal(res3.status, 201);
+
+      const updatedAdminData = await (
+        await fetch(`${baseUrl}/api/admin/responses`, {
+          headers: { Cookie: adminCookie },
+        })
+      ).json();
+      assert.equal(updatedAdminData.totalAllResponses, 3);
+      assert.equal(updatedAdminData.summary.overview.uniqueCities, 3);
+      assert.equal(updatedAdminData.summary.stateSummary.length, 2);
 
       const filteredRes = await fetch(`${baseUrl}/api/admin/responses?city=Nagpur`, {
         headers: { Cookie: adminCookie },
@@ -273,7 +322,7 @@ test('Google OAuth callback enforces parasmakhe666@gmail.com and enables admin d
       assert.equal(filteredData.totalFilteredResponses, 1);
       assert.equal(filteredData.responses[0].city, 'Nagpur');
 
-      // CSV export
+      // CSV export (all responses)
       const csvRes = await fetch(`${baseUrl}/api/admin/export/csv`, {
         headers: { Cookie: adminCookie },
       });
@@ -284,7 +333,7 @@ test('Google OAuth callback enforces parasmakhe666@gmail.com and enables admin d
       assert.ok(csvText.includes('Mobile application control; Remote control; Timer and sleep mode'));
       assert.ok(csvText.includes('₹2,500–₹3,500; ₹3,500–₹5,000'));
 
-      // Excel export
+      // Excel export (all responses)
       const xlsxRes = await fetch(`${baseUrl}/api/admin/export/excel`, {
         headers: { Cookie: adminCookie },
       });
@@ -294,7 +343,42 @@ test('Google OAuth callback enforces parasmakhe666@gmail.com and enables admin d
       await wb.xlsx.load(buf);
       assert.ok(wb.getWorksheet('Responses'));
       assert.ok(wb.getWorksheet('Summary'));
-      assert.equal(wb.getWorksheet('Responses').rowCount, 3); // header + 2 responses
+      assert.equal(wb.getWorksheet('Responses').rowCount, 4); // header + 3 responses
+
+      // Question Summary CSV & Excel exports
+      const qCsvRes = await fetch(`${baseUrl}/api/admin/export/question-summary/csv`, {
+        headers: { Cookie: adminCookie },
+      });
+      assert.equal(qCsvRes.status, 200);
+      const qCsvText = await qCsvRes.text();
+      assert.ok(qCsvText.includes('Percentage of Respondents (%)'));
+      assert.ok(qCsvText.includes('High airflow'));
+
+      const qXlsxRes = await fetch(`${baseUrl}/api/admin/export/question-summary/excel`, {
+        headers: { Cookie: adminCookie },
+      });
+      assert.equal(qXlsxRes.status, 200);
+      const qWb = new ExcelJS.Workbook();
+      await qWb.xlsx.load(Buffer.from(await qXlsxRes.arrayBuffer()));
+      assert.ok(qWb.getWorksheet('Question Summary'));
+
+      // City Summary CSV & Excel exports
+      const cCsvRes = await fetch(`${baseUrl}/api/admin/export/city-summary/csv`, {
+        headers: { Cookie: adminCookie },
+      });
+      assert.equal(cCsvRes.status, 200);
+      const cCsvText = await cCsvRes.text();
+      assert.ok(cCsvText.includes('Bengaluru'));
+      assert.ok(cCsvText.includes('Karnataka'));
+
+      const cXlsxRes = await fetch(`${baseUrl}/api/admin/export/city-summary/excel`, {
+        headers: { Cookie: adminCookie },
+      });
+      assert.equal(cXlsxRes.status, 200);
+      const cWb = new ExcelJS.Workbook();
+      await cWb.xlsx.load(Buffer.from(await cXlsxRes.arrayBuffer()));
+      assert.ok(cWb.getWorksheet('City Summary'));
+      assert.ok(cWb.getWorksheet('State Summary'));
     } finally {
       server.close();
       closeDb();
