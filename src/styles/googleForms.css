@@ -162,6 +162,14 @@ body {
   .gf-title {
     font-size: 26px;
   }
+  .gf-header-body,
+  .gf-question-card,
+  .gf-confirmation-body {
+    padding: 18px 16px;
+  }
+  .gf-header-footer {
+    padding: 12px 16px;
+  }
 }
 
 .gf-input-group label {

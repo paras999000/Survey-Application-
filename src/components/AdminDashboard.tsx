@@ -705,31 +705,38 @@ export const AdminDashboard: React.FC = () => {
               />
             </div>
 
-            <div className="adm-two-col">
-              <div className="adm-chart-card">
-                <h3 className="adm-chart-title">Responses by City (Bar Chart)</h3>
-                <p className="adm-chart-sub">Number and share of submissions per city</p>
-                <BarSummaryChart
-                  items={data.summary.citySummary.map((c) => ({
-                    label: c.label,
-                    count: c.count,
-                    percentage: c.percentage,
-                  }))}
-                />
-              </div>
+            {(() => {
+              const hasAnyState = data.summary.stateSummary.some((s) => s.state !== 'Not detected');
+              return (
+                <div className={hasAnyState ? 'adm-two-col' : undefined}>
+                  <div className="adm-chart-card">
+                    <h3 className="adm-chart-title">Responses by City (Bar Chart)</h3>
+                    <p className="adm-chart-sub">Number and share of submissions per city</p>
+                    <BarSummaryChart
+                      items={data.summary.citySummary.map((c) => ({
+                        label: c.label,
+                        count: c.count,
+                        percentage: c.percentage,
+                      }))}
+                    />
+                  </div>
 
-              <div className="adm-chart-card">
-                <h3 className="adm-chart-title">State-wise Summary</h3>
-                <p className="adm-chart-sub">Responses grouped by state / region</p>
-                <BarSummaryChart
-                  items={data.summary.stateSummary.map((s) => ({
-                    label: s.country && s.state !== 'Not detected' ? `${s.state}, ${s.country}` : s.state,
-                    count: s.count,
-                    percentage: s.percentage,
-                  }))}
-                />
-              </div>
-            </div>
+                  {hasAnyState && (
+                    <div className="adm-chart-card">
+                      <h3 className="adm-chart-title">State-wise Summary</h3>
+                      <p className="adm-chart-sub">Responses grouped by state / region</p>
+                      <BarSummaryChart
+                        items={data.summary.stateSummary.map((s) => ({
+                          label: s.country && s.state !== 'Not detected' ? `${s.state}, ${s.country}` : s.state,
+                          count: s.count,
+                          percentage: s.percentage,
+                        }))}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             <div className="adm-table-card">
               <div
