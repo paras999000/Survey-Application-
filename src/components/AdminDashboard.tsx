@@ -38,7 +38,7 @@ const DEFAULT_BAR_QUESTIONS = new Set<QuestionId>(['q2', 'q3', 'q4']);
 
 const ERROR_MESSAGES: Record<string, string> = {
   unauthorized_account:
-    'Access denied. Only the authorized Google account (parasmakhe666@gmail.com) can access the admin dashboard.',
+    'Access denied. You do not have access to the admin dashboard with this account.',
   oauth_not_configured:
     'Google OAuth is not configured yet. Please set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in your .env file and restart the server.',
   unverified_email: 'Your Google account email is not verified.',
@@ -292,7 +292,7 @@ export const AdminDashboard: React.FC = () => {
               </a>
 
               <p style={{ marginTop: '16px', marginBottom: 0, fontSize: '12px' }}>
-                Restricted to authorized admin account: <strong>parasmakhe666@gmail.com</strong>
+                Restricted to authorized admin accounts only.
               </p>
             </div>
           </div>
